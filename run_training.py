@@ -29,10 +29,10 @@ if __name__ == "__main__":
         client = ProgressClient(n, timeout=None, kernel_name="python3")
         with client.setup_kernel():
             for idx, cell in enumerate(n.cells):
+                if cell.cell_type == "markdown" and cell.source.startswith("## Эксперимент с языковыми моделями"):
+                    break
                 if cell.cell_type != "code":
                     continue
-                if cell.source.startswith("llm.lmstudio_up"):
-                    break
                 report(f"Cell {idx + 1} | {cell.source.splitlines()[0]}")
                 client.execute_cell(cell, idx)
                 temp = notebook_path.with_suffix(".tmp")

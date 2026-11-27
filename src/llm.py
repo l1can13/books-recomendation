@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -26,7 +27,7 @@ PROMPTS = {
     "profile": (
         "You are a book recommender system. Below is the reading history of a user: books they rated 4 or 5 "
         "out of 5, oldest first.\n{history}\n\n"
-        "First infer the user's taste (authors, series, popular or niche films), then rank the candidates by how "
+        "First infer the user's taste (authors, series, popular or niche books), then rank the candidates by how "
         "likely the user is to read and like them next. Candidates:\n{candidates}\n\n"
         "Output only the numbers of the best {k} candidates, most likely first, separated by commas. No other text."
     ),
@@ -78,26 +79,33 @@ def generate(client, model, prompt, params):
 
 def rerank(run_name, data, users, candidates, client, model, prompt_name, params, workers=1):
     # Ответы пишутся построчно в JSONL: при повторном запуске готовые пользователи пропускаются
-    path = C.GEN_DIR / f"{run_name}.jsonl"
+    prompts = [build_prompt(prompt_name, data, int(u), list(c)) for u, c in zip(users, candidates, strict=True)]
+    inputs = {"model": model, "params": params, "users": np.asarray(users).tolist(),
+              "candidates": np.asarray(candidates).tolist(), "prompts": prompts}
+    digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    cache_name = f"{run_name}-{digest[:24]}"
+    path = C.GEN_DIR / f"{cache_name}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if path.exists():
         done = {json.loads(l)["user"] for l in path.read_text(encoding="utf-8").splitlines() if l.strip()}
-    todo = [(u, c) for u, c in zip(users, candidates) if int(u) not in done]
+    todo = [(u, c, p) for u, c, p in zip(users, candidates, prompts) if int(u) not in done]
     lock = threading.Lock()
 
     def one(uc):
-        u, cand = uc
-        res = generate(client, model, build_prompt(prompt_name, data, u, list(cand)), params)
+        u, cand, prompt = uc
+        res = generate(client, model, prompt, params)
         res.update(user=int(u), candidates=[int(x) for x in cand])
         with lock, open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(res, ensure_ascii=False) + "\n")
 
     if todo:
+        if callable(client):
+            client = client()
         print(f"{run_name}: готово {len(done)}, осталось {len(todo)}")
         with ThreadPoolExecutor(workers) as pool:
             list(tqdm(pool.map(one, todo), total=len(todo), desc=run_name, mininterval=5))
-    return load_run(run_name, users)
+    return load_run(cache_name, users)
 
 
 def load_run(run_name, users, k=C.K):
